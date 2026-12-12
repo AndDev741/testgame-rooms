@@ -1,0 +1,48 @@
+name: Image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  IMAGE: ghcr.io/anddev741/testgame-rooms
+
+jobs:
+  image:
+    name: Build, smoke test, push
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build image
+        run: docker build -t "$IMAGE:${GITHUB_SHA::7}" -t "$IMAGE:latest" .
+
+      # The container as the cluster runs it (read-only, /tmp the only place it writes), then the image's own
+      # smoke.gd opens a room and has a friend join it.
+      - name: Smoke test
+        run: |
+          docker run -d --name rooms --read-only --tmpfs /tmp -p 9080:9080 "$IMAGE:latest"
+          for i in $(seq 1 20); do docker logs rooms 2>&1 | grep -q "listening" && break; sleep 0.5; done
+          docker run --rm --network host --read-only --tmpfs /tmp "$IMAGE:latest" \
+            godot --headless --path /app -s res://smoke.gd -- ws://127.0.0.1:9080
+          docker logs rooms
+          docker rm -f rooms
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          docker push "$IMAGE:${GITHUB_SHA::7}"
+          docker push "$IMAGE:latest"

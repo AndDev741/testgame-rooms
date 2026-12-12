@@ -1,0 +1,14 @@
+; The rooms' server for Test Game's online play: a project of its own, so the game's editor skips this
+; folder and the server's container holds only these files. Run: godot --headless --path . -s res://main.gd
+config_version=5
+
+[application]
+
+config/name="Test Game: rooms"
+run/flush_stdout_on_print=true
+
+[debug]
+
+; The container keeps its log on stdout (kubectl logs); no file under user:// to grow.
+file_logging/enable_file_logging=false
+file_logging/enable_file_logging.pc=false
