@@ -14,7 +14,7 @@ extends Node
 ##                      offer, answer, candidate {to, ...}   for the host (to 1) or, from the host, for a friend
 ##   server -> player   room {code, id, ice}    the room is yours; you are peer 1
 ##                      joined {code, id, ice}  you are in, as peer `id`; wait for the host's offer
-##                      peer {id}               (to the host) a friend came in: make them an offer
+##                      peer {id}               (to the host) a friend came in and has its joined: make them an offer
 ##                      left {id}               (to the host) a friend's line to this server closed
 ##                      offer, answer, candidate {from, ...}
 ##                      error {reason}          no_room, full, taken, bad, busy
@@ -46,6 +46,8 @@ var ice_servers: Array = [{"urls": ["stun:stun.cloudflare.com:3478"]}]
 ## The Cloudflare TURN key (its id and its API token); left empty there is no relay.
 var turn_key_id := ""
 var turn_api_token := ""
+## Where the relay credentials come from (`%s` is the key id). Tests point it at a stand-in on their own computer.
+var turn_url := CLOUDFLARE_TURN
 ## How long a player's relay credentials last: a long evening's game.
 var turn_ttl := 12 * 3600
 ## Whether it prints what happens (rooms opened and closed, players in); the tests keep it quiet.
@@ -191,16 +193,26 @@ func _join(number: int, code: String) -> void:
 	line.room = code
 	line.id = id
 	_say("room %s: peer %d joined (%d in the room)" % [code, id, 1 + friends.size()])
-	_with_ice(number, {"type": "joined", "code": code, "id": id})
-	_send(room.host, {"type": "peer", "id": id})
+	_with_ice(number, {"type": "joined", "code": code, "id": id}, _tell_host.bind(code, id))
+
+
+## Tells a room's host that a friend came in, once the friend has its "joined". The host makes its offer as soon as
+## it hears, and while the relay credentials were on their way the offer reached the friend before its "joined":
+## the friend's game threw it away and never got in (2026-12-17, the first evening with friends).
+func _tell_host(code: String, id: int) -> void:
+	var room: Dictionary = _rooms.get(code, {})
+	if not room.is_empty() and (room.friends as Dictionary).has(id):
+		_send(room.host, {"type": "peer", "id": id})
 
 
 ## Sends `message` with the ICE servers: the plain ones, or this player's own relay credentials once
-## Cloudflare gives them (the plain ones if it doesn't answer).
-func _with_ice(number: int, message: Dictionary) -> void:
+## Cloudflare gives them (the plain ones if it doesn't answer). Then calls `then`, unless the line closed meanwhile.
+func _with_ice(number: int, message: Dictionary, then := Callable()) -> void:
 	if turn_key_id.is_empty() or turn_api_token.is_empty():
 		message["ice"] = ice_servers
 		_send(number, message)
+		if then.is_valid():
+			then.call()
 		return
 	var line: Dictionary = _lines[number]
 	line.waiting = true
@@ -219,15 +231,19 @@ func _with_ice(number: int, message: Dictionary) -> void:
 		else:
 			_say("Cloudflare gave no credentials (%d, %d): STUN only" % [result, status])
 		message["ice"] = ice
-		_send(number, message))
+		_send(number, message)
+		if then.is_valid():
+			then.call())
 	var headers := PackedStringArray(["Authorization: Bearer " + turn_api_token, "Content-Type: application/json"])
-	var error := request.request(CLOUDFLARE_TURN % turn_key_id, headers, HTTPClient.METHOD_POST,
+	var error := request.request(turn_url % turn_key_id, headers, HTTPClient.METHOD_POST,
 			JSON.stringify({"ttl": turn_ttl, "customIdentifier": "test-game"}))
 	if error != OK:
 		request.queue_free()
 		line.waiting = false
 		message["ice"] = ice_servers
 		_send(number, message)
+		if then.is_valid():
+			then.call()
 
 
 ## An offer, an answer or a candidate: from a friend only to the host, from the host to a friend of its room.
